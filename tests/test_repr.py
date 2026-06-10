@@ -26,12 +26,11 @@ def test_has_nondefault_repr():
     )
     assert_acceptable_repr(result)
     assert repr(result) == (
-        "BlockerResult(matched={}, important={}, redirect={}, exception={}, filter={}, error={})".format(
+        "BlockerResult(matched={}, important={}, redirect={}, exception={}, filter={})".format(
             repr(result.matched),
             repr(result.important),
             repr(result.redirect),
             repr(result.exception),
             repr(result.filter),
-            repr(result.error),
         )
     )

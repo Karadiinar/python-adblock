@@ -1,4 +1,4 @@
-from typing import Optional, Dict, List, Set
+from typing import Optional, List, Set
 
 __version__: str
 
@@ -34,21 +34,19 @@ class InvalidBase64ContentError(AddResourceException):
 
 class BlockerResult:
     matched: bool
-    explicit_cancel: bool
     important: bool
     redirect_type: Optional[str]
     redirect: Optional[str]
     exception: Optional[str]
     filter: Optional[str]
-    error: Optional[str]
     def __repr__(self) -> str:
         pass
 
 class UrlSpecificResources:
     hide_selectors: Set[str]
-    style_selectors: Dict[str, List[str]]
     exceptions: Set[str]
     injected_script: str
+    generichide: bool
     def __repr__(self) -> str:
         pass
 
@@ -60,7 +58,6 @@ class FilterSet:
         self,
         filter_list: str,
         format: str = "standard",
-        include_redirect_urls: bool = False,
         rule_types: str = "all",
     ) -> None:
         pass
@@ -69,7 +66,6 @@ class FilterSet:
         self,
         filters: List[str],
         format: str = "standard",
-        include_redirect_urls: bool = False,
         rule_types: str = "all",
     ) -> None:
         pass
@@ -117,9 +113,6 @@ class Engine:
     def deserialize_from_file(self, file: str) -> None:
         pass
 
-    def filter_exists(self, filter: str) -> bool:
-        pass
-
     def use_tags(self, tags: List[str]) -> None:
         pass
 
@@ -132,15 +125,11 @@ class Engine:
     def tag_exists(self, tag: str) -> bool:
         pass
 
-    def add_resource(
+    def add_resources(
         self,
-        name: str,
-        content_type: str,
-        content: str,
-        aliases: Optional[List[str]] = None,
-    ) -> bool:
+        resources: List[tuple[str, str, str, Optional[List[str]]]],
+    ) -> None:
         pass
-
     def url_cosmetic_resources(self, url: str) -> UrlSpecificResources:
         pass
 

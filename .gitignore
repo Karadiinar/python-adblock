@@ -138,3 +138,8 @@ dmypy.json
 
 # poetry
 poetry.lock
+
+# Virtual environments
+.venv/
+venv/
+env/

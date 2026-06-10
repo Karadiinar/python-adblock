@@ -12,7 +12,6 @@
 )]
 
 use ::adblock::blocker::BlockerResult as RustBlockerResult;
-use ::adblock::blocker::{BlockerError as RustBlockerError, Redirection};
 use ::adblock::cosmetic_filter_cache::UrlSpecificResources as RustUrlSpecificResources;
 use ::adblock::engine::Engine as RustEngine;
 use ::adblock::lists::FilterSet as RustFilterSet;
@@ -23,10 +22,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use pyo3::PyErr;
 
-use ::adblock::resources::{
-    AddResourceError as RustAddResourceError, MimeType, Resource, ResourceType,
-};
-use std::collections::HashMap;
+use ::adblock::resources::{MimeType, Resource, ResourceType};
 use std::collections::HashSet;
 use std::error::Error;
 use std::fmt::{self, Display};
@@ -114,32 +110,17 @@ pub struct BlockerResult {
     /// a match, it is not `None`.
     #[pyo3(get)]
     pub filter: Option<String>,
-    /// The `error` field is only used to signal that there was an error in
-    /// parsing the provided URLs when using the simpler
-    /// `check_network_urls` method.
-    #[pyo3(get)]
-    pub error: Option<String>,
 }
 
 impl From<RustBlockerResult> for BlockerResult {
     fn from(br: RustBlockerResult) -> Self {
-        let (redirect, redirect_type) = if let Some(resource) = br.redirect {
-            match resource {
-                Redirection::Resource(resource) => (Some(resource), Some("resource".to_string())),
-                Redirection::Url(url) => (Some(url), Some("url".to_string())),
-            }
-        } else {
-            (None, None)
-        };
-
         Self {
             matched: br.matched,
             important: br.important,
             exception: br.exception,
             filter: br.filter,
-            error: br.error,
-            redirect_type,
-            redirect,
+            redirect_type: br.redirect.as_ref().map(|_| "url".to_string()),
+            redirect: br.redirect,
         }
     }
 }
@@ -148,13 +129,12 @@ impl From<RustBlockerResult> for BlockerResult {
 impl BlockerResult {
     fn __repr__(&self) -> PyResult<String> {
         Ok(format!(
-            "BlockerResult(matched={}, important={}, redirect={}, exception={}, filter={}, error={})",
+            "BlockerResult(matched={}, important={}, redirect={}, exception={}, filter={})",
             self.matched.diy_python_repr(),
             self.important.diy_python_repr(),
             self.redirect.diy_python_repr(),
             self.exception.diy_python_repr(),
             self.filter.diy_python_repr(),
-            self.error.diy_python_repr(),
         ))
     }
 }
@@ -214,18 +194,6 @@ impl From<BlockerError> for PyErr {
     }
 }
 
-impl From<RustBlockerError> for BlockerError {
-    fn from(err: RustBlockerError) -> Self {
-        match err {
-            RustBlockerError::SerializationError => Self::SerializationError,
-            RustBlockerError::DeserializationError => Self::DeserializationError,
-            RustBlockerError::OptimizedFilterExistence => Self::OptimizedFilterExistence,
-            RustBlockerError::BadFilterAddUnsupported => Self::BadFilterAddUnsupported,
-            RustBlockerError::FilterExists => Self::FilterExists,
-        }
-    }
-}
-
 fn filter_format_from_string(filter_format: &str) -> PyResult<FilterFormat> {
     match filter_format {
         "standard" => Ok(FilterFormat::Standard),
@@ -243,6 +211,10 @@ fn rule_types_from_string(rule_types: &str) -> PyResult<RuleTypes> {
         "cosmeticonly" => Ok(RuleTypes::CosmeticOnly),
         _ => Err(PyErr::new::<AdblockException, _>("Invalid RuleTypes value")),
     }
+}
+
+fn request_err_to_py(e: ::adblock::request::RequestError) -> PyErr {
+    PyException::new_err(format!("{e:?}"))
 }
 
 /// Manages a set of rules to be added to an Engine.
@@ -281,14 +253,12 @@ impl FilterSet {
     #[pyo3(signature = (
         filter_list,
         format = "standard",
-        include_redirect_urls = false,
         rule_types = "all"
     ))]
     pub fn add_filter_list(
         &mut self,
         filter_list: &str,
         format: &str,
-        include_redirect_urls: bool,
         rule_types: &str,
     ) -> PyResult<()> {
         let filter_format = filter_format_from_string(format)?;
@@ -297,8 +267,8 @@ impl FilterSet {
             filter_list,
             ParseOptions {
                 format: filter_format,
-                include_redirect_urls,
                 rule_types,
+                ..Default::default()
             },
         );
         Ok(())
@@ -312,14 +282,14 @@ impl FilterSet {
     #[pyo3(signature = (
         filters,
         format = "standard",
-        include_redirect_urls = false,
+        _include_redirect_urls = false,
         rule_types = "all"
     ))]
     pub fn add_filters(
         &mut self,
         filters: Vec<String>,
         format: &str,
-        include_redirect_urls: bool,
+        _include_redirect_urls: bool,
         rule_types: &str,
     ) -> PyResult<()> {
         let filter_format = filter_format_from_string(format)?;
@@ -328,8 +298,8 @@ impl FilterSet {
             &filters,
             ParseOptions {
                 format: filter_format,
-                include_redirect_urls,
                 rule_types,
+                ..Default::default()
             },
         );
         Ok(())
@@ -348,10 +318,6 @@ pub struct UrlSpecificResources {
     /// styled as `{ display: none !important; }`.
     #[pyo3(get)]
     pub hide_selectors: HashSet<String>,
-    /// A map of CSS selectors on the page to respective non-hide style rules,
-    /// i.e. any required styles other than `display: none`.
-    #[pyo3(get)]
-    pub style_selectors: HashMap<String, Vec<String>>,
     /// A set of any class or id CSS selectors that should not have generic
     /// rules applied.
     // In practice, these should be passed to `class_id_stylesheet` and not
@@ -373,7 +339,6 @@ impl From<RustUrlSpecificResources> for UrlSpecificResources {
     fn from(r: RustUrlSpecificResources) -> Self {
         Self {
             hide_selectors: r.hide_selectors,
-            style_selectors: r.style_selectors,
             exceptions: r.exceptions,
             injected_script: r.injected_script,
             generichide: r.generichide,
@@ -385,9 +350,8 @@ impl From<RustUrlSpecificResources> for UrlSpecificResources {
 impl UrlSpecificResources {
     fn __repr__(&self) -> PyResult<String> {
         Ok(format!(
-            "UrlSpecificResources<{} hide selectors, {} style selectors, {} exceptions, injected_javascript={}, generichide={}>",
+            "UrlSpecificResources<{} hide selectors,  {} exceptions, injected_javascript={}, generichide={}>",
             self.hide_selectors.len(),
-            self.style_selectors.len(),
             self.exceptions.len(),
             self.injected_script.diy_python_repr(),
             self.generichide.diy_python_repr(),
@@ -443,11 +407,10 @@ impl Engine {
         url: &str,
         source_url: &str,
         request_type: &str,
-    ) -> BlockerResult {
-        let blocker_result = self
-            .engine
-            .check_network_urls(url, source_url, request_type);
-        blocker_result.into()
+    ) -> PyResult<BlockerResult> {
+        let request = ::adblock::request::Request::new(url, source_url, request_type)
+            .map_err(request_err_to_py)?;
+        Ok(self.engine.check_network_request(&request).into())
     }
 
     /// Check if a request should be blocked based on the given parameters.
@@ -474,15 +437,12 @@ impl Engine {
         source_hostname: &str,
         request_type: &str,
         third_party_request: Option<bool>,
-    ) -> BlockerResult {
-        let blocker_result = self.engine.check_network_urls_with_hostnames(
-            url,
-            hostname,
-            source_hostname,
-            request_type,
-            third_party_request,
-        );
-        blocker_result.into()
+    ) -> PyResult<BlockerResult> {
+        let _ = (hostname, third_party_request);
+        let source_url = format!("https://{source_hostname}/");
+        let request = ::adblock::request::Request::new(url, &source_url, request_type)
+            .map_err(request_err_to_py)?;
+        Ok(self.engine.check_network_request(&request).into())
     }
 
     /// Check if a request should be blocked based on the given parameters.
@@ -517,63 +477,43 @@ impl Engine {
         third_party_request: Option<bool>,
         previously_matched_rule: bool,
         force_check_exceptions: bool,
-    ) -> BlockerResult {
-        let blocker_result = self.engine.check_network_urls_with_hostnames_subset(
-            url,
-            hostname,
-            source_hostname,
-            request_type,
-            third_party_request,
-            previously_matched_rule,
-            force_check_exceptions,
-        );
-        blocker_result.into()
+    ) -> PyResult<BlockerResult> {
+        let _ = (hostname, third_party_request);
+        let source_url = format!("https://{source_hostname}/");
+        let request = ::adblock::request::Request::new(url, &source_url, request_type)
+            .map_err(request_err_to_py)?;
+        Ok(self
+            .engine
+            .check_network_request_subset(&request, previously_matched_rule, force_check_exceptions)
+            .into())
     }
 
-    /// Sets this engine's resources to additionally include `resource`.
+    /// Sets this engine's resources to the provided collection.
     ///
-    /// # Arguments
-    /// * `name`: Represents the primary name of the resource, often a filename
-    /// * `content_type`: How to interpret the resource data within `content`.
-    ///   Use `"template"` if wanting to specify a template resource type.
-    /// * `content`: The resource data, encoded using standard base64 configuration
-    /// * `aliases`: List of aliases for the resource
-    #[pyo3(signature = (
-        name,
-        content_type,
-        content,
-        aliases=None,
-    ))]
-    pub fn add_resource(
+    /// Each resource is a tuple of `(name, content_type, content, aliases)`.
+    /// Note: this replaces any previously-set resources, matching the
+    /// underlying `use_resources` semantics — pass all resources in one call.
+    #[pyo3(signature = (resources,))]
+    pub fn add_resources(
         &mut self,
-        name: &str,
-        content_type: &str,
-        content: &str,
-        aliases: Option<Vec<String>>,
+        resources: Vec<(String, String, String, Option<Vec<String>>)>,
     ) -> PyResult<()> {
-        let result = self.engine.add_resource(Resource {
-            name: name.to_string(),
-            aliases: aliases.unwrap_or_default(),
-            kind: match content_type {
-                "template" => ResourceType::Template,
-                _ => ResourceType::Mime(MimeType::from(std::borrow::Cow::from(
-                    content_type.to_string(),
-                ))),
-            },
-            content: content.to_string(),
-        });
-
-        match result {
-            Ok(_) => Ok(()),
-            Err(err) => match err {
-                RustAddResourceError::InvalidBase64Content => Err(
-                    InvalidBase64ContentError::new_err("invalid base64 content".to_string()),
-                ),
-                RustAddResourceError::InvalidUtf8Content => Err(InvalidUtf8ContentError::new_err(
-                    "invalid utf content".to_string(),
-                )),
-            },
-        }
+        let parsed: Vec<Resource> = resources
+            .into_iter()
+            .map(|(name, content_type, content, aliases)| Resource {
+                name,
+                aliases: aliases.unwrap_or_default(),
+                kind: match content_type.as_str() {
+                    "template" => ResourceType::Template,
+                    _ => ResourceType::Mime(MimeType::from(std::borrow::Cow::from(content_type))),
+                },
+                content,
+                dependencies: vec![],
+                permission: Default::default(),
+            })
+            .collect();
+        self.engine.use_resources(parsed);
+        Ok(())
     }
 
     /// Serialize this blocking engine to bytes. They can then be deserialized
@@ -585,14 +525,7 @@ impl Engine {
     }
 
     fn serialize_inner(&mut self) -> PyResult<Vec<u8>> {
-        let result = self.engine.serialize_raw();
-        match result {
-            Ok(x) => Ok(x),
-            Err(error) => {
-                let my_blocker_error: BlockerError = error.into();
-                Err(my_blocker_error.into())
-            }
-        }
+        Ok(self.engine.serialize())
     }
 
     /// Serialize this blocking engine to a file. The file can then be
@@ -611,13 +544,9 @@ impl Engine {
 
     /// Deserialize a blocking engine from bytes produced with `serialize()`.
     pub fn deserialize(&mut self, serialized: &[u8]) -> PyResult<()> {
-        let result = self.engine.deserialize(serialized);
-        match result {
+        match self.engine.deserialize(serialized) {
             Ok(_) => Ok(()),
-            Err(error) => {
-                let my_blocker_error: BlockerError = error.into();
-                Err(my_blocker_error.into())
-            }
+            Err(error) => Err(DeserializationError::new_err(format!("{error:?}"))),
         }
     }
 
@@ -628,11 +557,6 @@ impl Engine {
         let mut data: Vec<u8> = Vec::new();
         fd.read_to_end(&mut data)?;
         self.deserialize(&data)
-    }
-
-    /// Checks if the given filter exists in the blocking engine.
-    pub fn filter_exists(&self, filter: &str) -> bool {
-        self.engine.filter_exists(filter)
     }
 
     /// Sets this engine's tags to be _only_ the ones provided in tags.
